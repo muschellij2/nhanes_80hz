@@ -32,6 +32,8 @@ i = 1
 sleep_cols = c("actinet_file")
 
 model_dir = here::here("actinet_models")
+classifier_path = file.path(model_dir, actinet::ac_model_filename("walmsley"))
+ssl_dir = here::here("ssl-wearables-v1.0.0")
 
 # out = try({
 #   actinet::actinet(file = df$time_csv_file[1], cache_classifier = TRUE)
@@ -45,8 +47,10 @@ for (i in seq_len(nrow(df))) {
   outfiles = unlist(idf[,sleep_cols])
   if (!all(file.exists(outfiles)) && !idf$all_zero) {
     out = try({
-      actinet::actinet(file = idf$time_csv_file, sample_rate = 80L,
-                       classifier = "walmsley")
+      actinet::actinet(file = idf$time_csv_file,
+                       sample_rate = 80L,
+                       classifier = classifier_path,
+                       model_path = ssl_dir)
     })
     # errors can happen if all the data is zero
     if (!inherits(out, "try-error") && file.exists(out$outfiles[1])) {

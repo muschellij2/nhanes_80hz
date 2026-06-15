@@ -27,3 +27,10 @@ actinet::ac_download_model(
   model_path = file.path(model_dir, actinet::ac_model_filename("willetts")),
   classifier = "willetts"
 )
+
+ssl_dir = here::here("ssl-wearables-v1.0.0")
+
+# Clone the exact ssl-wearables tag ActiNet expects by default
+cmd = paste0("git clone --branch v1.0.0 ", "--depth 1 ",
+"https://github.com/OxWearables/ssl-wearables.git ", ssl_dir)
+system(cmd)
