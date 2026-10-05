@@ -13,6 +13,7 @@ xdf = df
 i = 1
 
 df$all_zero = NA
+df$any_zero = NA
 
 
 for (i in seq_len(nrow(df))) {
@@ -26,11 +27,13 @@ for (i in seq_len(nrow(df))) {
   # df$all_zero[i] = all(data$X == 0 & data$Y == 0 & data$Z == 0)
   data = data.table::fread(file, header = TRUE,
                            select = c("X", "Y", "Z"));
-  df$all_zero[i] = data[, all(X == 0 & Y == 0 & Z ==0)]
+  check = data$X == 0 & data$Y == 0 & data$Z == 0
+  df$all_zero[i] = all(check)
+  df$any_zero[i] = any(check)
 }
 
 out = df %>%
-  select(id, version, all_zero, csv_file)
+  select(id, version, all_zero, any_zero, csv_file)
 readr::write_csv(out, here::here("data/raw/all_zero.csv"))
 
 
