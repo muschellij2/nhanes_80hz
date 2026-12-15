@@ -54,6 +54,11 @@ for (index in seq(max_n)) {
       dynrange = 6L, # dynamic range of 6g (https://wwwn.cdc.gov/Nchs/Nhanes/2011-2012/PAX80_G.htm)
       idloc = 6, # file name gives the ID before the "."
 
+      # epochvalues2csv = TRUE,
+      # save_ms5rawlevels = TRUE,
+      # save_ms5raw_format = "csv",
+      # part5_agg2_60seconds = TRUE,
+
       #=====================
       # read.myacc.csv arguments for reading in CSVS
       #=====================

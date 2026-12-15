@@ -52,6 +52,7 @@ for (i in seq_len(nrow(df))) {
                        classifier = classifier_path,
                        model_path = ssl_dir)
     })
+    # actipy.find_nonwear_segments
     # errors can happen if all the data is zero
     if (!inherits(out, "try-error") && file.exists(out$outfiles[1])) {
       file.copy(out$outfiles[1], idf$actinet_file, overwrite = TRUE)
