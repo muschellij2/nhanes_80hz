@@ -12,6 +12,11 @@
 #   -> every facet scored                                        paper: 7,502
 # The mortality analyses use the analytic sample aged 50 and over (80+ kept).
 library(dplyr)
+# PyTorch 2.11+ wheels on PyPI use CUDA 13, which has no kernels for Volta
+# (compute capability 7.0: JHPCE's Titan V, V100 and V100S). torch 2.10 uses
+# CUDA 12.8 and runs on every JHPCE GPU type. Set before library(gaitquality),
+# the same in every script, so they all share one Python environment.
+options(gaitquality.torch = "torch==2.10.*")
 library(gaitquality)
 `%||%` = function(a, b) if (is.null(a)) b else a
 

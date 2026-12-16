@@ -5,6 +5,11 @@
 # participant with an .rds is skipped, so failed array tasks can be resubmitted.
 # Run in its own R session: it must not share reticulate with stepcount.
 library(dplyr)
+# PyTorch 2.11+ wheels on PyPI use CUDA 13, which has no kernels for Volta
+# (compute capability 7.0: JHPCE's Titan V, V100 and V100S). torch 2.10 uses
+# CUDA 12.8 and runs on every JHPCE GPU type. Set before library(gaitquality),
+# the same in every script, so they all share one Python environment.
+options(gaitquality.torch = "torch==2.10.*")
 library(gaitquality)
 source(here::here("code", "R", "utils.R"))
 
@@ -19,6 +24,29 @@ cat(nrow(todo), "of", nrow(cohort), "participants to run in this fold\n")
 print(gaitquality_versions())
 
 if (nrow(todo) > 0) {
+  # Slurm sets CUDA_VISIBLE_DEVICES only when the job was given a GPU
+  # (--gres=gpu:1 or --gpus=1); --partition=gpu alone does not give one.
+  # If a GPU was given, make sure torch can run on it, rather than quietly
+  # falling back to the CPU: a torch build without kernels for an old GPU
+  # fails only when the first kernel is launched.
+  gpu_given = nzchar(Sys.getenv("CUDA_VISIBLE_DEVICES"))
+  torch = reticulate::import("torch")
+  cat("CUDA_VISIBLE_DEVICES:", Sys.getenv("CUDA_VISIBLE_DEVICES"),
+      "| torch", torch$`__version__`, "built for CUDA",
+      format(torch$version$cuda), "\n")
+  if (gpu_given) {
+    ok = try({
+      if (!torch$cuda$is_available()) stop("torch$cuda$is_available() is FALSE")
+      x = torch$ones(10L, device = "cuda")
+      stopifnot(reticulate::py_to_r(x$sum()$item()) == 10)
+      cat("GPU:", torch$cuda$get_device_name(0L), "| compute capability",
+          paste(unlist(torch$cuda$get_device_capability(0L)), collapse = "."),
+          "\n")
+    })
+    if (inherits(ok, "try-error")) {
+      stop("A GPU was allocated but torch cannot use it; see the error above")
+    }
+  }
   # device NULL: the GPU when there is one, else the CPU
   models = gq_load_models(settings = "dlgi", download = FALSE)
 }

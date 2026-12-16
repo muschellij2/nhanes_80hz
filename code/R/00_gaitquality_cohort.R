@@ -10,9 +10,21 @@ library(dplyr)
 source(here::here("code", "R", "helper_functions.R"))
 source(here::here("code", "R", "utils.R"))
 
-read_both = function(fmt, cols = NULL) {
+# the first of the candidate folders holding the file (the layout differs
+# between machines: data/demographics on the laptop, data/demographics/raw
+# on JHPCE)
+find_xpt = function(file, dirs) {
+  paths = file.path(dirs, file)
+  hit = paths[file.exists(paths)]
+  if (length(hit) == 0) {
+    stop(file, " not found in: ", paste(dirs, collapse = ", "))
+  }
+  hit[1]
+}
+
+read_both = function(fmt, dirs, cols = NULL) {
   dplyr::bind_rows(lapply(c(G = "G", H = "H"), function(s) {
-    x = haven::read_xpt(sprintf(fmt, s))
+    x = haven::read_xpt(find_xpt(sprintf(fmt, s), dirs))
     x = haven::zap_labels(x)
     if (!is.null(cols)) x = x[, cols]
     x$version = paste0("pax_", tolower(s))
@@ -20,9 +32,11 @@ read_both = function(fmt, cols = NULL) {
   }))
 }
 
-demo = read_both(here::here("data", "demographics", "DEMO_%s.XPT"),
+demo = read_both("DEMO_%s.XPT",
+                 here::here("data", "demographics", c("", "raw")),
                  c("SEQN", "RIDAGEYR", "RIAGENDR", "DMDEDUC2"))
-paxhd = read_both(here::here("data", "raw", "PAXHD_%s.XPT"),
+paxhd = read_both("PAXHD_%s.XPT",
+                  here::here("data", c("raw", "demographics/raw")),
                   c("SEQN", "PAXSTS"))
 
 cohort = demo %>%
