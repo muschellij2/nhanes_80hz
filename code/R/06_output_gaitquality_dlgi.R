@@ -19,28 +19,52 @@ library(dplyr)
 options(gaitquality.torch = "torch==2.10.*")
 library(gaitquality)
 `%||%` = function(a, b) if (is.null(a)) b else a
+source(here::here("code", "R", "gaitquality_provenance.R"))
 
 cohort = readr::read_csv(here::here("data", "gaitquality", "cohort.csv.gz"),
                          col_types = readr::cols(id = "c", .default = "?"))
-have = file.exists(cohort$gaitquality_file)
+# Only the small summaries are read (info, features, provenance), not the
+# full results; 05_check_gaitquality.R checks they match the full results.
+cohort$summary_file = summary_file(cohort$gaitquality_file)
+have = file.exists(cohort$summary_file)
 cat(sum(have), "of", nrow(cohort), "participants have results\n")
 
-res = lapply(cohort$gaitquality_file[have], readRDS)
+res = lapply(cohort$summary_file[have], readRDS)
 names(res) = cohort$id[have]
+
+# every result must come from the same versions, weights and settings
+keys = vapply(res, function(x) x$provenance$key_hash, character(1))
+if (length(unique(keys)) > 1 &&
+    !identical(Sys.getenv("GQ_ALLOW_MIXED"), "1")) {
+  print(table(key = keys))
+  stop("results were made under ", length(unique(keys)), " different ",
+       "provenance keys; rerun them or set GQ_ALLOW_MIXED=1")
+}
 
 info = bind_rows(lapply(names(res), function(id) {
   x = res[[id]]$info
+  p = res[[id]]$provenance
   tibble(id = id,
          processed = isTRUE(x$Processed),
          wear_validation = as.character(x$WearValidation %||% NA),
          wear_hours = as.numeric(x$WearHours %||% NA),
          calib_ok = as.integer(x$CalibOK %||% NA),
          sample_rate = as.numeric(x$SampleRate %||% NA),
-         minutes = as.numeric(x$ElapsedMinutes %||% NA))
+         minutes = as.numeric(x$ElapsedMinutes %||% NA),
+         key_hash = p$key_hash,
+         gaitquality_version = p$key$gaitquality,
+         torch_version = p$key$torch,
+         device = p$device,
+         run_time = p$time)
 }))
 readr::write_csv(info, here::here("data", "gaitquality", "processing_info.csv.gz"))
 
-feat = suppressWarnings(gq_features(res[info$id[info$processed]]))
+# as gq_features(), from the summaries' features
+feat = bind_rows(lapply(info$id[info$processed], function(id) {
+  f = res[[id]]$features
+  if (is.null(f)) return(NULL)
+  cbind(data.frame(id = id, stringsAsFactors = FALSE), f)
+}))
 feat = cohort %>%
   select(id, version, age, msex, educ) %>%
   inner_join(feat, by = "id")

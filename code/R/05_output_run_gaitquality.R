@@ -1,8 +1,14 @@
 # ElderNet gait quality and DLGI person-level metrics for one fold of the
 # cohort made by 00_gaitquality_cohort.R, with the paper's ("dlgi") settings.
-# Writes one .rds per participant (the full gaitquality() result, including
-# participants that fail wear-time validation, whose $info says why); a
-# participant with an .rds is skipped, so failed array tasks can be resubmitted.
+# Writes, per participant (see gaitquality_provenance.R):
+#   <id>.rds          the full gaitquality() result, including participants
+#                     that fail wear-time validation, whose $info says why
+#   <id>.summary.rds  info, settings, features, provenance and the md5 of
+#                     <id>.rds; written last
+#   <id>.error.rds/.txt  when gaitquality() fails, with the provenance
+# A participant with a summary is skipped, so failed array tasks can be
+# resubmitted. The run stops if existing results were made under different
+# versions or settings, unless GQ_ALLOW_MIXED=1.
 # Run in its own R session: it must not share reticulate with stepcount.
 library(dplyr)
 # PyTorch 2.11+ wheels on PyPI use CUDA 13, which has no kernels for Volta
@@ -12,14 +18,24 @@ library(dplyr)
 options(gaitquality.torch = "torch==2.10.*")
 library(gaitquality)
 source(here::here("code", "R", "utils.R"))
+source(here::here("code", "R", "gaitquality_provenance.R"))
+
+# the arguments given to gaitquality() for everyone; part of the provenance
+gq_args = list(
+  settings = "dlgi",
+  sample_rate = 80,
+  csv_txyz = "HEADER_TIMESTAMP,X,Y,Z"
+)
 
 cohort = readr::read_csv(here::here("data", "gaitquality", "cohort.csv.gz"),
                          col_types = readr::cols(id = "c", .default = "?"))
+cohort$summary_file = summary_file(cohort$gaitquality_file)
 ifold = get_fold()
+all_cohort = cohort
 if (!all(is.na(ifold))) {
   cohort = cohort %>% filter(fold %in% ifold)
 }
-todo = cohort %>% filter(!file.exists(gaitquality_file))
+todo = cohort %>% filter(!file.exists(summary_file))
 cat(nrow(todo), "of", nrow(cohort), "participants to run in this fold\n")
 print(gaitquality_versions())
 
@@ -47,8 +63,16 @@ if (nrow(todo) > 0) {
       stop("A GPU was allocated but torch cannot use it; see the error above")
     }
   }
+
+  # versions, weights and settings of this run, checked against every
+  # existing result in the cohort (not only this fold)
+  prov = gq_provenance(torch, gq_args)
+  cat("provenance key:", prov$key_hash, "\n")
+  check_versions(all_cohort$summary_file, prov,
+                 allow_mixed = identical(Sys.getenv("GQ_ALLOW_MIXED"), "1"))
+
   # device NULL: the GPU when there is one, else the CPU
-  models = gq_load_models(settings = "dlgi", download = FALSE)
+  models = gq_load_models(settings = gq_args$settings, download = FALSE)
 }
 
 for (i in seq_len(nrow(todo))) {
@@ -59,26 +83,30 @@ for (i in seq_len(nrow(todo))) {
     message("skipped: ", if (idf$all_zero) "all-zero data" else "no CSV")
     next
   }
+  dir.create(dirname(idf$gaitquality_file), showWarnings = FALSE,
+             recursive = TRUE)
   t0 = Sys.time()
-  out = try(gaitquality(
-    idf$csv_file,
-    settings = "dlgi",
-    models = models,
-    sample_rate = 80,
-    csv_txyz = "HEADER_TIMESTAMP,X,Y,Z",
-    verbose = TRUE
-  ))
+  out = try(do.call(gaitquality, c(
+    list(idf$csv_file, models = models, verbose = TRUE), gq_args)))
   if (inherits(out, "try-error")) {
-    errfile = sub("\\.rds$", ".error.txt", idf$gaitquality_file)
-    dir.create(dirname(errfile), showWarnings = FALSE, recursive = TRUE)
-    writeLines(as.character(out), errfile)
+    writeLines(as.character(out), error_file(idf$gaitquality_file, "txt"))
+    saveRDS(list(error = as.character(out), provenance = prov),
+            error_file(idf$gaitquality_file))
     next
   }
   out$info$ElapsedMinutes = as.numeric(difftime(Sys.time(), t0,
                                                 units = "mins"))
-  dir.create(dirname(idf$gaitquality_file), showWarnings = FALSE,
-             recursive = TRUE)
+  out$provenance = prov
   saveRDS(out, idf$gaitquality_file)
+  # the summary last: its existence means the full result is complete
+  saveRDS(list(id = idf$id, version = idf$version,
+               info = out$info, settings = out$settings,
+               features = out$features, provenance = prov,
+               full_md5 = unname(tools::md5sum(idf$gaitquality_file)),
+               full_size = file.size(idf$gaitquality_file)),
+          idf$summary_file)
+  unlink(c(error_file(idf$gaitquality_file),
+           error_file(idf$gaitquality_file, "txt")))
   rm(out)
   gc()
 }

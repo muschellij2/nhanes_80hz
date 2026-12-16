@@ -65,6 +65,15 @@ Rnosave code/R/05_output_run_asleep.R -J SLEEP --array=1-200 --mem=35G -o %x_%A_
 
 Rnosave code/R/05_output_run_actinet.R -J ACTINET --array=9,16,29,42,90,114,119,141,142 --mem=15G -o %x_%A_%a.out -e %x_%A_%a.err --time=4-00:00:00
 
+# gaitquality (ElderNet gait + DLGI): cohort, run per fold on a GPU, check
+# the outputs (summary/full pairs, md5s, one provenance key), then combine.
+# 05 stops if existing results used other versions/settings (GQ_ALLOW_MIXED=1
+# to override); --gres is needed: --partition=gpu alone gives no GPU.
+Rnosave code/R/00_gaitquality_cohort.R -J GQCOHORT --mem=8G -o %x_%A.out -e %x_%A.err
+Rnosave code/R/05_output_run_gaitquality.R -J GAITQ --array=1-200 --partition=gpu --gres=gpu:1 --mem=40G -o %x_%A_%a.out -e %x_%A_%a.err --time=4-00:00:00
+Rnosave code/R/05_check_gaitquality.R -J GQCHECK --mem=8G -o %x_%A.out -e %x_%A.err
+Rnosave code/R/06_output_gaitquality_dlgi.R -J GQDLGI --mem=16G -o %x_%A.out -e %x_%A.err
+
 
 Rnosave code/R/run_nonwear_weartime.R -J WEARTIME --array=40,73,156 --mem=20G -o %x_%A_%a.out -e %x_%A_%a.err --time=4-00:00:00
 Rnosave code/R/run_nonwear_swan.R -J SWAN --array=8,18,39,110 --mem=20G -o %x_%A_%a.out -e %x_%A_%a.err --time=4-00:00:00
