@@ -11,6 +11,14 @@
 # versions or settings, unless GQ_ALLOW_MIXED=1.
 # Run in its own R session: it must not share reticulate with stepcount.
 library(dplyr)
+# One thread per CPU Slurm gave the job (--cpus-per-task; 1 if unset).
+# Otherwise torch, numpy and BLAS start one thread per core on the whole node,
+# and those threads compete for the job's cores. Set before Python starts.
+# Not part of the provenance key: the thread count doesn't change results.
+n_threads = as.integer(Sys.getenv("SLURM_CPUS_PER_TASK", "1"))
+if (is.na(n_threads) || n_threads < 1) n_threads = 1L
+Sys.setenv(OMP_NUM_THREADS = n_threads, MKL_NUM_THREADS = n_threads,
+           OPENBLAS_NUM_THREADS = n_threads, NUMEXPR_NUM_THREADS = n_threads)
 # PyTorch 2.11+ wheels on PyPI use CUDA 13, which has no kernels for Volta
 # (compute capability 7.0: JHPCE's Titan V, V100 and V100S). torch 2.10 uses
 # CUDA 12.8 and runs on every JHPCE GPU type. Set before library(gaitquality),
@@ -47,6 +55,8 @@ if (nrow(todo) > 0) {
   # fails only when the first kernel is launched.
   gpu_given = nzchar(Sys.getenv("CUDA_VISIBLE_DEVICES"))
   torch = reticulate::import("torch")
+  torch$set_num_threads(n_threads)
+  cat("threads:", torch$get_num_threads(), "| ")
   cat("CUDA_VISIBLE_DEVICES:", Sys.getenv("CUDA_VISIBLE_DEVICES"),
       "| torch", torch$`__version__`, "built for CUDA",
       format(torch$version$cuda), "\n")
