@@ -21,6 +21,9 @@
 # Plus the five facets jointly, and the five facets with physical activity.
 # The paper fits sksurv's Cox with a small ridge (alpha 0.01) for the C
 # models; here they are plain Cox models, a negligible difference.
+# Plus, when 08b_compare_steps_summary.R has written steps_person.csv.gz: step
+# count as a measure, and the DLGI and facets adjusted for it
+# (mortality_steps.csv).
 # Writes data/gaitquality/mortality_hr.csv and mortality_frame.csv.gz.
 library(dplyr)
 library(survival)
@@ -179,7 +182,11 @@ boot_p = function(draws, point) {
   max(mean(abs(draws - point) >= abs(point)), 1 / (length(draws) + 1))
 }
 
-analyze = function(d, cols, label) {
+# extra: covariates added to both the base and the full models (e.g. step
+# count), so the C difference is what the measure adds beyond them
+analyze = function(d, cols, label, extra = character(0)) {
+  covars = c(covars, extra)
+  demog = c(demog, extra)
   sub = d %>% select(all_of(c(cols, "time_years", "event", covars, "w", "psu",
                               "strata"))) %>%
     filter(stats::complete.cases(.))
@@ -258,3 +265,40 @@ out = bind_rows(tbl, joint) %>%
 readr::write_csv(out, here::here("data", "gaitquality", "mortality_hr.csv"))
 print(out %>% select(metric, n, deaths, hr_per_sd, hr_lo, hr_hi, hr_p,
                      delta_c, dc_lo, dc_hi), width = Inf)
+
+# ---- beyond step count -----------------------------------------------------
+# When 08b_compare_steps_summary.R has run: stepcount's daily steps (RF, else
+# SSL; mean over valid days) as a measure, and the DLGI and the facets with
+# steps added to both the base and the full models. All on the participants
+# with steps, with the DLGI alone on that sample for comparison. Written to
+# mortality_steps.csv.
+steps_file = here::here("data", "gaitquality", "steps_person.csv.gz")
+if (file.exists(steps_file)) {
+  sp = readr::read_csv(steps_file, col_types = readr::cols(id = "c", .default = "?"))
+  m = intersect(c("rf", "ssl"), unique(sp$stepcount))[1]
+  ds = d %>%
+    inner_join(sp %>% filter(stepcount == m) %>%
+                 select(id, sc_steps, gq_steps), by = "id") %>%
+    mutate(sc_steps_k = sc_steps / 1000, gq_steps_k = gq_steps / 1000)
+  cat("beyond steps: stepcount", m, "|", nrow(ds), "of", nrow(d),
+      "participants have steps\n")
+  srows = bind_rows(
+    analyze(ds, "sc_steps_k", paste0("stepcount (", m, ") steps/day")),
+    analyze(ds, "gq_steps_k", "gaitquality steps/day"),
+    analyze(ds, "DLGI", "DLGI (same sample)"),
+    analyze(ds, "DLGI", paste0("DLGI adjusted for stepcount steps"),
+            extra = "sc_steps_k"),
+    analyze(ds, unname(facets), "All facets adjusted for stepcount steps",
+            extra = "sc_steps_k"),
+    analyze(ds, unname(measures["PA"]),
+            "physical activity adjusted for stepcount steps",
+            extra = "sc_steps_k")
+  ) %>%
+    mutate(stepcount = m)
+  readr::write_csv(srows, here::here("data", "gaitquality", "mortality_steps.csv"))
+  print(srows %>% select(metric, n, deaths, hr_per_sd, hr_lo, hr_hi, hr_p,
+                         c_base, c_full, delta_c, dc_lo, dc_hi), width = Inf)
+} else {
+  cat("no", steps_file, "(run 08_compare_steps.R and 08b): skipping the",
+      "step-adjusted models\n")
+}
