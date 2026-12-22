@@ -17,6 +17,14 @@
 #   <m>_walk_min    minutes of stepcount windows called walking
 #   <m>_wear_h      hours of stepcount windows that are not non-wear
 #   <m>_cover_h     hours of the date the stepcount series covers (24 = all)
+# and, to split the gap between the two into detection and counting:
+#   <m>_steps_in_gq     stepcount steps in windows whose midpoint falls inside
+#                       a gaitquality bout (the same time, counted by each)
+#   <m>_walk_min_in_gq  minutes of those windows that stepcount calls walking
+#   <m>_steps_run1, <m>_steps_run2_5, <m>_steps_run6p
+#                       stepcount steps in its runs of consecutive walking
+#                       windows of 1 (10 s), 2-5 (20-50 s) and >= 6 (>= 1 min)
+#   <m>_steps_nonwalk   stepcount steps in windows it does not call walking
 # Clocks: stepcount's times went through R's POSIXct and were written as UTC,
 # so they may be shifted by the time zone of the session that ran it. The
 # shift is measured per participant (stepcount's first window vs the CSV's
@@ -62,6 +70,8 @@ read_sc = function(file) {
     progress = FALSE)
 }
 
+extra_cols = c("steps_in_gq", "walk_min_in_gq", "steps_run1", "steps_run2_5",
+               "steps_run6p", "steps_nonwalk")
 day_rows = list()
 offsets = list()
 for (i in seq_len(nrow(cohort))) {
@@ -74,6 +84,15 @@ for (i in seq_len(nrow(cohort))) {
   days = tibble(id = idf$id, version = idf$version, fold = idf$fold,
                 date = as.Date(out$daily$date))
   b = out$bouts
+  # bout intervals on the recording's wall clock, in seconds, as stepcount's
+  # times are after the shift is removed
+  bs = be = numeric(0)
+  if (!is.null(b) && nrow(b) > 0) {
+    bs = as.numeric(as.POSIXct(format(b$start_time, "%Y-%m-%d %H:%M:%OS",
+                                      tz = tz), tz = "UTC"))
+    be = bs + b$duration_sec
+    o = order(bs); bs = bs[o]; be = be[o]
+  }
   if (!is.null(b) && nrow(b) > 0) {
     bd = tibble(date = as.Date(format(b$start_time, "%Y-%m-%d", tz = tz)),
                 steps = b$total_steps, dur = b$duration_sec) %>%
@@ -96,6 +115,7 @@ for (i in seq_len(nrow(cohort))) {
     days[[paste0(m, "_walk_min")]] = NA_real_
     days[[paste0(m, "_wear_h")]] = NA_real_
     days[[paste0(m, "_cover_h")]] = NA_real_
+    for (v in extra_cols) days[[paste0(m, "_", v)]] = NA_real_
     if (is.na(f) || !file.exists(f)) next
     sc = try(read_sc(f), silent = TRUE)
     if (inherits(sc, "try-error") || nrow(sc) < 2) next
@@ -108,21 +128,35 @@ for (i in seq_len(nrow(cohort))) {
         as.numeric(difftime(min(sc$time), t_csv, units = "secs")))
     if (is.na(shift_h)) next
     win_s = as.numeric(stats::median(diff(as.numeric(sc$time))))
+    mid = as.numeric(sc$time) - shift_h * 3600 + win_s / 2
+    k = findInterval(mid, bs)
+    in_gq = k > 0 & mid < be[pmax(k, 1)]
+    w = sc$walking %in% TRUE
+    r = rle(w)
+    run = rep(r$lengths, r$lengths)
     sc = sc %>%
       mutate(date = as.Date(format(time - shift_h * 3600, "%Y-%m-%d",
-                                   tz = "UTC"))) %>%
+                                   tz = "UTC")),
+             s0 = coalesce(steps, 0), in_gq = in_gq, w = w, run = run) %>%
       group_by(date) %>%
       summarise(steps = if (all(non_wear | is.na(steps))) NA_real_ else
                   sum(steps, na.rm = TRUE),
                 walk_min = sum(walking %in% TRUE) * win_s / 60,
                 wear_h = sum(!(non_wear %in% TRUE)) * win_s / 3600,
                 cover_h = n() * win_s / 3600,
+                steps_in_gq = sum(s0[in_gq]),
+                walk_min_in_gq = sum(w & in_gq) * win_s / 60,
+                steps_run1 = sum(s0[w & run == 1]),
+                steps_run2_5 = sum(s0[w & run >= 2 & run <= 5]),
+                steps_run6p = sum(s0[w & run >= 6]),
+                steps_nonwalk = sum(s0[!w]),
                 .groups = "drop")
     j = match(days$date, sc$date)
     days[[paste0(m, "_steps")]] = sc$steps[j]
     days[[paste0(m, "_walk_min")]] = sc$walk_min[j]
     days[[paste0(m, "_wear_h")]] = sc$wear_h[j]
     days[[paste0(m, "_cover_h")]] = sc$cover_h[j]
+    for (v in extra_cols) days[[paste0(m, "_", v)]] = sc[[v]][j]
   }
   day_rows[[length(day_rows) + 1]] = days
   if (i %% 25 == 0) cat(format(Sys.time()), i, "of", nrow(cohort), "\n")

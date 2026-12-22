@@ -95,7 +95,14 @@ person_for = function(m) {
       sum(!is.na(sc) & !(cover >= 24 - 1e-6)), "partly covered;",
       sum(!is.na(sc) & cover >= 24 - 1e-6 & !(wear >= MIN_WEAR_H)),
       "with wear <", MIN_WEAR_H, "h; all dropped. Kept", sum(ok), "\n")
-  daily[ok, ] %>%
+  dd = daily[ok, ]
+  # the detection / counting split of 08 (absent from fold files written
+  # before it was added)
+  for (v in split_cols) {
+    src = paste0(m, "_", v)
+    dd[[paste0("sc_", v)]] = if (src %in% names(dd)) dd[[src]] else NA_real_
+  }
+  dd %>%
     mutate(sc_steps = .data[[paste0(m, "_steps")]],
            sc_walk_min = .data[[paste0(m, "_walk_min")]],
            sc_nonwear_frac = 1 - .data[[paste0(m, "_wear_h")]] / 24) %>%
@@ -103,7 +110,9 @@ person_for = function(m) {
     summarise(n_days = n(), min_bouts = min(gq_n_bouts),
               gq = mean(gq_steps), sc = mean(sc_steps),
               gq_walk = mean(gq_walk_min), sc_walk = mean(sc_walk_min),
-              nonwear_frac = mean(sc_nonwear_frac), .groups = "drop") %>%
+              nonwear_frac = mean(sc_nonwear_frac),
+              across(all_of(paste0("sc_", split_cols)), mean),
+              .groups = "drop") %>%
     inner_join(cohort, by = "id") %>%
     inner_join(feat, by = "id") %>%
     filter(n_days >= MIN_DAYS, wear_days >= 3, !is.na(msex), !is.na(educ)) %>%
@@ -116,12 +125,15 @@ person_for = function(m) {
                          quantile(bout_speed_median, 0:5 / 5, na.rm = TRUE),
                          include.lowest = TRUE, labels = paste0("Q", 1:5)))
 }
+split_cols = c("steps_in_gq", "walk_min_in_gq", "steps_run1", "steps_run2_5",
+               "steps_run6p", "steps_nonwalk")
 persons = bind_rows(lapply(models, person_for))
 cat("analytic participants with >=", MIN_DAYS, "valid days, per model:\n")
 print(table(persons$stepcount))
 readr::write_csv(persons %>% select(id, version, stepcount, n_days,
                                     gq_steps = gq, sc_steps = sc,
-                                    gq_walk_min = gq_walk, sc_walk_min = sc_walk),
+                                    gq_walk_min = gq_walk, sc_walk_min = sc_walk,
+                                    starts_with("sc_steps_"), sc_walk_min_in_gq),
                  here::here("data", "gaitquality", "steps_person.csv.gz"))
 
 # gaitquality's own person-level mean (features' daily_step_count_mean, over
@@ -238,6 +250,54 @@ readr::write_csv(trend, here::here("data", "gaitquality",
                                    "steps_agreement_trend.csv"))
 cat("\ntrend in the ratio (percent change per unit):\n")
 print(trend %>% select(model, term, pct_per_unit, lo, hi))
+
+# ---- where the gap comes from ---------------------------------------------
+# stepcount's steps split by whether gaitquality saw a bout at that time
+# (inside = the same seconds counted by both, so gq / sc_in_gq is counting;
+# outside = walking gaitquality did not detect or kept out of its >= 10 s
+# bouts) and by the length of stepcount's own walking runs.
+if (!all(is.na(persons$sc_steps_in_gq))) {
+  decomp_for = function(d, label, group) {
+    ok = d$gq > 0 & d$sc_steps_in_gq > 0
+    tibble(group = group, level = label, n = nrow(d),
+           gq = mean(d$gq), sc = mean(d$sc),
+           sc_in_gq = mean(d$sc_steps_in_gq),
+           sc_out_gq = mean(d$sc - d$sc_steps_in_gq),
+           pct_sc_in_gq = 100 * sum(d$sc_steps_in_gq) / sum(d$sc),
+           # counting: gaitquality's steps over stepcount's in the same time
+           count_ratio = sum(d$gq) / sum(d$sc_steps_in_gq),
+           count_ratio_geom = exp(mean(log(d$gq[ok] / d$sc_steps_in_gq[ok]))),
+           # detection: the share of the gap from steps outside the bouts
+           pct_gap_outside = 100 * sum(d$sc - d$sc_steps_in_gq) /
+             sum(d$sc - d$gq),
+           pct_sc_run1 = 100 * sum(d$sc_steps_run1) / sum(d$sc),
+           pct_sc_run2_5 = 100 * sum(d$sc_steps_run2_5) / sum(d$sc),
+           pct_sc_run6p = 100 * sum(d$sc_steps_run6p) / sum(d$sc),
+           pct_sc_nonwalk = 100 * sum(d$sc_steps_nonwalk) / sum(d$sc),
+           gq_walk_min = mean(d$gq_walk), sc_walk_min = mean(d$sc_walk),
+           sc_walk_min_in_gq = mean(d$sc_walk_min_in_gq))
+  }
+  decomp = bind_rows(lapply(models, function(m) {
+    d = persons %>% filter(stepcount == m)
+    split_by = function(col, group) {
+      d %>% filter(!is.na(.data[[col]])) %>% group_split(.data[[col]]) %>%
+        lapply(function(x) decomp_for(x, as.character(x[[col]][1]), group)) %>%
+        bind_rows()
+    }
+    bind_rows(decomp_for(d, "all", "overall"), split_by("age_group", "age_group"),
+              split_by("speed_q", "speed_quintile")) %>%
+      mutate(stepcount = m, .before = 1)
+  }))
+  readr::write_csv(decomp, here::here("data", "gaitquality",
+                                      "steps_decomposition.csv"))
+  cat("
+where the gap comes from (steps/day; pct of stepcount's steps):\n")
+  print(decomp %>% select(stepcount, group, level, n, gq, sc, sc_in_gq,
+                          sc_out_gq, count_ratio, pct_gap_outside, pct_sc_run1,
+                          pct_sc_run2_5, pct_sc_run6p), width = Inf, n = Inf)
+} else {
+  cat("no in-bout split in the fold files (rerun 08 with GQ_FORCE=1)\n")
+}
 
 # ---- plots ----------------------------------------------------------------
 theme_set(theme_bw(base_size = 11))
