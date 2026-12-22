@@ -152,9 +152,12 @@ readr::write_csv(p, here::here("data", "gaitquality",
 # ---- agreement ------------------------------------------------------------
 # Bland-Altman on both scales, for a group of participants
 agree = function(d, label, group = "overall") {
-  lr = d$log_ratio[is.finite(d$log_ratio)]
+  # ratios only where both methods counted steps (0/0 is NaN, x/0 is Inf)
+  ok = is.finite(d$log_ratio)
+  lr = d$log_ratio[ok]
+  rt = d$ratio[ok]
   tibble(
-    group = group, level = label, n = nrow(d),
+    group = group, level = label, n = nrow(d), n_ratio = sum(ok),
     gq_mean = mean(d$gq), sc_mean = mean(d$sc),
     # absolute scale
     bias = mean(d$diff), bias_sd = sd(d$diff),
@@ -163,13 +166,14 @@ agree = function(d, label, group = "overall") {
     bias_ci_lo = mean(d$diff) - 1.96 * sd(d$diff) / sqrt(nrow(d)),
     bias_ci_hi = mean(d$diff) + 1.96 * sd(d$diff) / sqrt(nrow(d)),
     # log scale: a ratio and ratio limits of agreement
-    ratio_geom = exp(mean(lr)), ratio_median = median(d$ratio),
-    ratio_q25 = quantile(d$ratio, 0.25), ratio_q75 = quantile(d$ratio, 0.75),
+    ratio_geom = exp(mean(lr)), ratio_median = median(rt),
+    ratio_q25 = quantile(rt, 0.25, names = FALSE),
+    ratio_q75 = quantile(rt, 0.75, names = FALSE),
     ratio_loa_lo = exp(mean(lr) - 1.96 * sd(lr)),
     ratio_loa_hi = exp(mean(lr) + 1.96 * sd(lr)),
     pct_lower = 100 * (1 - exp(mean(lr))),
     r_pearson = cor(d$gq, d$sc), r_spearman = cor(d$gq, d$sc, method = "spearman"),
-    walk_ratio_median = median(d$gq_walk / d$sc_walk, na.rm = TRUE),
+    walk_ratio_median = median((d$gq_walk / d$sc_walk)[is.finite(d$gq_walk / d$sc_walk)]),
     median_speed = median(d$bout_speed_median, na.rm = TRUE),
     median_age = median(d$age))
 }
