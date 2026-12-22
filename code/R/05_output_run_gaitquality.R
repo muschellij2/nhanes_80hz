@@ -6,8 +6,9 @@
 #   <id>.summary.rds  info, settings, features, provenance and the md5 of
 #                     <id>.rds; written last
 #   <id>.error.rds/.txt  when gaitquality() fails, with the provenance
-# A participant with a summary is skipped, so failed array tasks can be
-# resubmitted. The run stops if existing results were made under different
+# A participant with a summary is skipped (also one finished by another job
+# while this one runs), so failed array tasks can be resubmitted, and a slow
+# fold can be split: GQ_FOLD=<fold> GQ_SPLIT_N=<n> with --array=1-<n>. The run stops if existing results were made under different
 # versions or settings, unless GQ_ALLOW_MIXED=1.
 # Run in its own R session: it must not share reticulate with stepcount.
 library(dplyr)
@@ -38,12 +39,26 @@ gq_args = list(
 cohort = readr::read_csv(here::here("data", "gaitquality", "cohort.csv.gz"),
                          col_types = readr::cols(id = "c", .default = "?"))
 cohort$summary_file = summary_file(cohort$gaitquality_file)
-ifold = get_fold()
+# Split one fold across several jobs: GQ_FOLD=<fold> GQ_SPLIT_N=<n> with
+# --array=1-<n>; task k runs every n-th participant still to do, from the k-th.
+split_n = as.integer(Sys.getenv("GQ_SPLIT_N", "0"))
+if (nzchar(Sys.getenv("GQ_FOLD"))) {
+  ifold = as.numeric(Sys.getenv("GQ_FOLD"))
+  cat("fold from GQ_FOLD:", ifold, "\n")
+} else {
+  ifold = get_fold()
+}
 all_cohort = cohort
 if (!all(is.na(ifold))) {
   cohort = cohort %>% filter(fold %in% ifold)
 }
 todo = cohort %>% filter(!file.exists(summary_file))
+if (!is.na(split_n) && split_n > 1) {
+  k = as.integer(Sys.getenv("SLURM_ARRAY_TASK_ID"))
+  stopifnot(!is.na(k), k >= 1, k <= split_n)
+  todo = todo[(seq_len(nrow(todo)) - 1) %% split_n == k - 1, ]
+  cat("split", k, "of", split_n, "\n")
+}
 cat(nrow(todo), "of", nrow(cohort), "participants to run in this fold\n")
 print(gaitquality_versions())
 
@@ -89,6 +104,10 @@ for (i in seq_len(nrow(todo))) {
   idf = todo[i, ]
   cat(sprintf("[%s] %d of %d: %s\n", format(Sys.time()), i, nrow(todo),
               idf$csv_file))
+  if (file.exists(idf$summary_file)) {
+    message("done meanwhile by another job: skipped")
+    next
+  }
   if (idf$all_zero || !file.exists(idf$csv_file)) {
     message("skipped: ", if (idf$all_zero) "all-zero data" else "no CSV")
     next
