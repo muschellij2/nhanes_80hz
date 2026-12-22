@@ -2,7 +2,7 @@
 # and, where it was run, SSL) on the same NHANES participant-days.
 #
 # Run as an array over the folds (fold from SLURM_ARRAY_TASK_ID, as 05), then
-# 08b_compare_steps_summary.R. Writes, per fold,
+# 08b_steps_agreement.R. Writes, per fold,
 #   data/gaitquality/steps_compare/fold_<k>.csv.gz   one row per participant-day
 #   data/gaitquality/steps_compare/fold_<k>_offsets.csv.gz   clock check
 # and skips a fold whose output exists (GQ_FORCE=1 redoes it).
@@ -16,6 +16,7 @@
 #   <m>_steps       stepcount steps on that date (all windows; NA = non-wear)
 #   <m>_walk_min    minutes of stepcount windows called walking
 #   <m>_wear_h      hours of stepcount windows that are not non-wear
+#   <m>_cover_h     hours of the date the stepcount series covers (24 = all)
 # Clocks: stepcount's times went through R's POSIXct and were written as UTC,
 # so they may be shifted by the time zone of the session that ran it. The
 # shift is measured per participant (stepcount's first window vs the CSV's
@@ -70,7 +71,7 @@ for (i in seq_len(nrow(cohort))) {
   if (!isTRUE(out$info$Processed) || is.null(out$daily) ||
       nrow(out$daily) == 0) next
   tz = if (is.null(out$tz)) "UTC" else out$tz
-  days = tibble(id = idf$id, version = idf$version,
+  days = tibble(id = idf$id, version = idf$version, fold = idf$fold,
                 date = as.Date(out$daily$date))
   b = out$bouts
   if (!is.null(b) && nrow(b) > 0) {
@@ -94,6 +95,7 @@ for (i in seq_len(nrow(cohort))) {
     days[[paste0(m, "_steps")]] = NA_real_
     days[[paste0(m, "_walk_min")]] = NA_real_
     days[[paste0(m, "_wear_h")]] = NA_real_
+    days[[paste0(m, "_cover_h")]] = NA_real_
     if (is.na(f) || !file.exists(f)) next
     sc = try(read_sc(f), silent = TRUE)
     if (inherits(sc, "try-error") || nrow(sc) < 2) next
@@ -114,11 +116,13 @@ for (i in seq_len(nrow(cohort))) {
                   sum(steps, na.rm = TRUE),
                 walk_min = sum(walking %in% TRUE) * win_s / 60,
                 wear_h = sum(!(non_wear %in% TRUE)) * win_s / 3600,
+                cover_h = n() * win_s / 3600,
                 .groups = "drop")
     j = match(days$date, sc$date)
     days[[paste0(m, "_steps")]] = sc$steps[j]
     days[[paste0(m, "_walk_min")]] = sc$walk_min[j]
     days[[paste0(m, "_wear_h")]] = sc$wear_h[j]
+    days[[paste0(m, "_cover_h")]] = sc$cover_h[j]
   }
   day_rows[[length(day_rows) + 1]] = days
   if (i %% 25 == 0) cat(format(Sys.time()), i, "of", nrow(cohort), "\n")

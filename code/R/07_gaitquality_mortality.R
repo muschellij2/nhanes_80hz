@@ -21,7 +21,9 @@
 # Plus the five facets jointly, and the five facets with physical activity.
 # The paper fits sksurv's Cox with a small ridge (alpha 0.01) for the C
 # models; here they are plain Cox models, a negligible difference.
-# Plus, when 08b_compare_steps_summary.R has written steps_person.csv.gz: step
+# Every row also has an unweighted likelihood ratio test of the measure(s)
+# given the covariates (nested Cox models).
+# Plus, when 08b_steps_agreement.R has written steps_person.csv.gz: step
 # count as a measure, and the DLGI and facets adjusted for it
 # (mortality_steps.csv).
 # Writes data/gaitquality/mortality_hr.csv and mortality_frame.csv.gz.
@@ -197,6 +199,18 @@ analyze = function(d, cols, label, extra = character(0)) {
   rhs = paste(c(zterms, covars[vapply(covars, function(c) sd(sub[[c]]) > 0,
                                       logical(1))]), collapse = " + ")
   row = tibble(metric = label, n = nrow(sub), deaths = sum(sub$event))
+  # likelihood ratio test of the measure(s) given the covariates (and any
+  # extra), unweighted: nested Cox models on the same participants
+  base_rhs = paste(c("1", covars[vapply(covars, function(c) sd(sub[[c]]) > 0,
+                                        logical(1))]), collapse = " + ")
+  f0 = coxph(as.formula(paste("Surv(time_years, event) ~", base_rhs)),
+             data = df, ties = "breslow")
+  f1 = coxph(as.formula(paste("Surv(time_years, event) ~", rhs)), data = df,
+             ties = "breslow")
+  lrt = 2 * (f1$loglik[2] - f0$loglik[2])
+  row = row %>%
+    mutate(lrt_chisq = lrt, lrt_df = length(zterms),
+           lrt_p = stats::pchisq(lrt, length(zterms), lower.tail = FALSE))
   if (length(cols) == 1) {
     fit = coxph(as.formula(paste("Surv(time_years, event) ~", rhs)), data = df,
                 weights = w, cluster = psu, ties = "breslow")
@@ -267,7 +281,7 @@ print(out %>% select(metric, n, deaths, hr_per_sd, hr_lo, hr_hi, hr_p,
                      delta_c, dc_lo, dc_hi), width = Inf)
 
 # ---- beyond step count -----------------------------------------------------
-# When 08b_compare_steps_summary.R has run: stepcount's daily steps (RF, else
+# When 08b_steps_agreement.R has run: stepcount's daily steps (RF, else
 # SSL; mean over valid days) as a measure, and the DLGI and the facets with
 # steps added to both the base and the full models. All on the participants
 # with steps, with the DLGI alone on that sample for comparison. Written to
@@ -297,7 +311,8 @@ if (file.exists(steps_file)) {
     mutate(stepcount = m)
   readr::write_csv(srows, here::here("data", "gaitquality", "mortality_steps.csv"))
   print(srows %>% select(metric, n, deaths, hr_per_sd, hr_lo, hr_hi, hr_p,
-                         c_base, c_full, delta_c, dc_lo, dc_hi), width = Inf)
+                         lrt_chisq, lrt_p, c_base, c_full, delta_c, dc_lo,
+                         dc_hi), width = Inf)
 } else {
   cat("no", steps_file, "(run 08_compare_steps.R and 08b): skipping the",
       "step-adjusted models\n")
