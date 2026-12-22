@@ -289,28 +289,31 @@ print(out %>% select(metric, n, deaths, hr_per_sd, hr_lo, hr_hi, hr_p,
 steps_file = here::here("data", "gaitquality", "steps_person.csv.gz")
 if (file.exists(steps_file)) {
   sp = readr::read_csv(steps_file, col_types = readr::cols(id = "c", .default = "?"))
-  m = intersect(c("rf", "ssl"), unique(sp$stepcount))[1]
-  ds = d %>%
-    inner_join(sp %>% filter(stepcount == m) %>%
-                 select(id, sc_steps, gq_steps), by = "id") %>%
-    mutate(sc_steps_k = sc_steps / 1000, gq_steps_k = gq_steps / 1000)
-  cat("beyond steps: stepcount", m, "|", nrow(ds), "of", nrow(d),
-      "participants have steps\n")
-  srows = bind_rows(
-    analyze(ds, "sc_steps_k", paste0("stepcount (", m, ") steps/day")),
-    analyze(ds, "gq_steps_k", "gaitquality steps/day"),
-    analyze(ds, "DLGI", "DLGI (same sample)"),
-    analyze(ds, "DLGI", paste0("DLGI adjusted for stepcount steps"),
-            extra = "sc_steps_k"),
-    analyze(ds, unname(facets), "All facets adjusted for stepcount steps",
-            extra = "sc_steps_k"),
-    analyze(ds, unname(measures["PA"]),
-            "physical activity adjusted for stepcount steps",
-            extra = "sc_steps_k")
-  ) %>%
-    mutate(stepcount = m)
+  # every stepcount model present, ssl (the one in use) first
+  sc_models = intersect(c("ssl", "rf"), unique(sp$stepcount))
+  srows = bind_rows(lapply(sc_models, function(m) {
+    ds = d %>%
+      inner_join(sp %>% filter(stepcount == m) %>%
+                   select(id, sc_steps, gq_steps), by = "id") %>%
+      mutate(sc_steps_k = sc_steps / 1000, gq_steps_k = gq_steps / 1000)
+    cat("beyond steps: stepcount", m, "|", nrow(ds), "of", nrow(d),
+        "participants have steps\n")
+    bind_rows(
+      analyze(ds, "sc_steps_k", paste0("stepcount (", m, ") steps/day")),
+      analyze(ds, "gq_steps_k", "gaitquality steps/day"),
+      analyze(ds, "DLGI", "DLGI (same sample)"),
+      analyze(ds, "DLGI", paste0("DLGI adjusted for stepcount steps"),
+              extra = "sc_steps_k"),
+      analyze(ds, unname(facets), "All facets adjusted for stepcount steps",
+              extra = "sc_steps_k"),
+      analyze(ds, unname(measures["PA"]),
+              "physical activity adjusted for stepcount steps",
+              extra = "sc_steps_k")
+    ) %>%
+      mutate(stepcount = m)
+  }))
   readr::write_csv(srows, here::here("data", "gaitquality", "mortality_steps.csv"))
-  print(srows %>% select(metric, n, deaths, hr_per_sd, hr_lo, hr_hi, hr_p,
+  print(srows %>% select(stepcount, metric, n, deaths, hr_per_sd, hr_lo, hr_hi, hr_p,
                          lrt_chisq, lrt_p, c_base, c_full, delta_c, dc_lo,
                          dc_hi), width = Inf)
 } else {

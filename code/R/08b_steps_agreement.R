@@ -20,8 +20,8 @@
 # at least GQ_MIN_WEAR_H hours of wear (default 16). Participants: the DLGI
 # analytic sample (>= 3 wear days, complete sex and education) with at least
 # GQ_MIN_DAYS such days (default 3). Every stepcount model present (rf, ssl) is
-# tabulated; the trend models and figures use GQ_SC_MODEL (default: the model
-# with the most participants).
+# tabulated; the trend models and figures use GQ_SC_MODEL (default ssl, the
+# model in use, else the model with the most participants).
 #
 # Writes to data/gaitquality:
 #   steps_person.csv.gz            participant x stepcount model (used by 07)
@@ -139,7 +139,8 @@ if (nrow(chk)) {
   stopifnot(worst < 1e-6)
 }
 
-SC = Sys.getenv("GQ_SC_MODEL", names(which.max(table(persons$stepcount))))
+SC = Sys.getenv("GQ_SC_MODEL",
+               if ("ssl" %in% models) "ssl" else names(which.max(table(persons$stepcount))))
 stopifnot(SC %in% models)
 cat("primary stepcount model (trend and figures):", SC, "\n")
 p = persons %>% filter(stepcount == SC)
