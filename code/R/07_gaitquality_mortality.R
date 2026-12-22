@@ -33,7 +33,13 @@ library(survival)
 set.seed(20261217)
 REPEATS = as.integer(Sys.getenv("GQ_MORT_REPEATS", "20"))
 N_BOOT = as.integer(Sys.getenv("GQ_MORT_BOOT", "1000"))
-MIN_AGE = 50
+# GQ_MORT_MIN_AGE changes the age floor (default 50, as the paper); other
+# floors write their files with an _age<k> suffix so the 50+ results stay.
+MIN_AGE = as.numeric(Sys.getenv("GQ_MORT_MIN_AGE", "50"))
+SUFFIX = if (MIN_AGE == 50) "" else paste0("_age", MIN_AGE)
+out_file = function(name, ext) {
+  here::here("data", "gaitquality", paste0(name, SUFFIX, ext))
+}
 TOPCODE_AGE = 80
 AGE_BANDS = c(20, 30, 40, 50, 60, 70, 80, 200)   # reweighting cells
 MIN_CELL = 30
@@ -136,10 +142,10 @@ d = scores %>%
   filter(time_years > 0, age >= MIN_AGE) %>%
   filter(if_all(all_of(unname(measures)), ~ !is.na(.x) & is.finite(.x))) %>%
   mutate(age_topcode = as.integer(age >= TOPCODE_AGE))
-cat("mortality sample:", nrow(d), "participants,", sum(d$event), "deaths,",
+cat("mortality sample, ages >=", MIN_AGE, ":", nrow(d), "participants,", sum(d$event), "deaths,",
     "mean age", round(mean(d$age), 1), ", mean follow-up",
     round(mean(d$time_years), 2), "years\n")
-readr::write_csv(d, here::here("data", "gaitquality", "mortality_frame.csv.gz"))
+readr::write_csv(d, out_file("mortality_frame", ".csv.gz"))
 
 # ---- helpers ---------------------------------------------------------------
 oof_risk = function(X, time, event, repeats = REPEATS, k = 5) {
@@ -276,7 +282,7 @@ joint = bind_rows(
           "All facets + physical activity (joint)"))
 out = bind_rows(tbl, joint) %>%
   mutate(mean_age = mean(d$age), mean_fu_years = mean(d$time_years))
-readr::write_csv(out, here::here("data", "gaitquality", "mortality_hr.csv"))
+readr::write_csv(out, out_file("mortality_hr", ".csv"))
 print(out %>% select(metric, n, deaths, hr_per_sd, hr_lo, hr_hi, hr_p,
                      delta_c, dc_lo, dc_hi), width = Inf)
 
@@ -312,7 +318,7 @@ if (file.exists(steps_file)) {
     ) %>%
       mutate(stepcount = m)
   }))
-  readr::write_csv(srows, here::here("data", "gaitquality", "mortality_steps.csv"))
+  readr::write_csv(srows, out_file("mortality_steps", ".csv"))
   print(srows %>% select(stepcount, metric, n, deaths, hr_per_sd, hr_lo, hr_hi, hr_p,
                          lrt_chisq, lrt_p, c_base, c_full, delta_c, dc_lo,
                          dc_hi), width = Inf)
