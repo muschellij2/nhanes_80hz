@@ -83,7 +83,17 @@ rescale = function(out, f) {
   out
 }
 
-n_done = n_skip = n_fail = 0
+# the summary 05 writes, from a full result (last, as in 05)
+write_summary = function(out, idf) {
+  save_atomic(list(id = idf$id, version = idf$version,
+                   info = out$info, settings = out$settings,
+                   features = out$features, provenance = out$provenance,
+                   full_md5 = unname(tools::md5sum(idf$gaitquality_file)),
+                   full_size = file.size(idf$gaitquality_file)),
+              idf$summary_file)
+}
+
+n_done = n_skip = n_fail = n_repair = 0
 converted = character(0)
 for (i in seq_len(nrow(have))) {
   idf = have[i, ]
@@ -96,75 +106,157 @@ for (i in seq_len(nrow(have))) {
   }
   res = try({
     out = readRDS(idf$gaitquality_file)
+    status = "converted"
     if (!is.null(s$full_md5) &&
         unname(tools::md5sum(idf$gaitquality_file)) != s$full_md5) {
-      stop("full result does not match the md5 in its summary")
+      # a job killed between the two writes leaves a converted full result
+      # beside its old summary: rebuild the summary from the full result.
+      # Any other mismatch is an error.
+      if (identical(out$provenance$key_hash, prov$key_hash) &&
+          isTRUE(all.equal(out$settings$cadence_max_mu, new_mu)) &&
+          !is.null(out$provenance$rescale)) {
+        status = "repaired"
+      } else {
+        stop("full result does not match the md5 in its summary")
+      }
     }
-    if (!identical(out$settings$preset, "dlgi") || is.null(old_mu)) {
-      stop("not a dlgi result with a recorded cadence_max_mu")
+    if (status == "converted") {
+      if (!identical(out$settings$preset, "dlgi") || is.null(old_mu)) {
+        stop("not a dlgi result with a recorded cadence_max_mu")
+      }
+      f = new_mu / old_mu
+      out = rescale(out, f)
+      out$settings$cadence_max_mu = new_mu
+      if (!is.null(out$features) && !is.null(out$bouts)) {
+        out$features = gaitquality:::gq_aggregate(out)
+      }
+      p = prov
+      p$rescaled_from = out$provenance
+      p$rescale = list(factor = f, from_max_mu = old_mu, to_max_mu = new_mu,
+                       script = "05b_rescale_cadence.R",
+                       time = format(Sys.time(), "%Y-%m-%d %H:%M:%S %Z"))
+      out$provenance = p
+      save_atomic(out, idf$gaitquality_file)
     }
-    f = new_mu / old_mu
-    out = rescale(out, f)
-    out$settings$cadence_max_mu = new_mu
-    if (!is.null(out$features) && !is.null(out$bouts)) {
-      out$features = gaitquality:::gq_aggregate(out)
-    }
-    p = prov
-    p$rescaled_from = out$provenance
-    p$rescale = list(factor = f, from_max_mu = old_mu, to_max_mu = new_mu,
-                     script = "05b_rescale_cadence.R",
-                     time = format(Sys.time(), "%Y-%m-%d %H:%M:%S %Z"))
-    out$provenance = p
-    save_atomic(out, idf$gaitquality_file)
-    save_atomic(list(id = idf$id, version = idf$version,
-                     info = out$info, settings = out$settings,
-                     features = out$features, provenance = p,
-                     full_md5 = unname(tools::md5sum(idf$gaitquality_file)),
-                     full_size = file.size(idf$gaitquality_file)),
-                idf$summary_file)
+    write_summary(out, idf)
+    status
   })
   if (inherits(res, "try-error")) {
     n_fail = n_fail + 1
     message("FAILED ", idf$id, ": ", as.character(res))
     next
   }
-  n_done = n_done + 1
+  if (res == "repaired") {
+    n_repair = n_repair + 1
+    message("summary rebuilt from the converted full result: ", idf$id)
+  } else {
+    n_done = n_done + 1
+  }
   if (isTRUE(out$info$Processed)) converted = c(converted, idf$id)
-  if (n_done %% 50 == 0) cat(format(Sys.time()), n_done, "converted\n")
+  if (n_done > 0 && n_done %% 50 == 0 && res == "converted") {
+    cat(format(Sys.time()), n_done, "converted\n")
+  }
 }
 cat("converted", n_done, "| already converted", n_skip, "| failed", n_fail,
-    "\n")
+    "| summaries rebuilt", n_repair, "\n")
 
 # --- optional check against a fresh 0.2.0 run --------------------------------
+# Compares the converted result with gaitquality() run afresh: the same rows,
+# columns and missing values in windows, bouts, daily and features; numbers
+# within a relative tolerance (float32 predictions differ at about 1e-7, the
+# 160 -> 150 change itself is 6%); identical settings and info. Stops if any
+# check fails.
 n_verify = as.integer(Sys.getenv("GQ_VERIFY", "0"))
+tol = 1e-3
 if (!is.na(n_verify) && n_verify > 0 && length(converted) > 0) {
   models = gq_load_models(settings = gq_args$settings, download = FALSE)
+  rel = function(a, b) {
+    ok = is.finite(a) & is.finite(b)
+    if (!any(ok)) return(0)
+    max(abs(a[ok] - b[ok]) / pmax(abs(b[ok]), 1e-8))
+  }
+  # differences between two tables: a character vector of problems and the
+  # largest relative difference of each numeric column
+  compare = function(conv, fresh, name) {
+    if (is.null(conv) && is.null(fresh)) return(list(problems = character(0)))
+    conv = as.data.frame(conv)
+    fresh = as.data.frame(fresh)
+    if (!identical(dim(conv), dim(fresh))) {
+      return(list(problems = paste0(name, ": dimensions ",
+                                    paste(dim(conv), collapse = "x"), " vs ",
+                                    paste(dim(fresh), collapse = "x"))))
+    }
+    if (!identical(sort(names(conv)), sort(names(fresh)))) {
+      return(list(problems = paste0(name, ": different columns: ",
+        paste(union(setdiff(names(conv), names(fresh)),
+                    setdiff(names(fresh), names(conv))), collapse = ", "))))
+    }
+    problems = character(0)
+    d = numeric(0)
+    for (k in names(fresh)) {
+      a = conv[[k]]
+      b = fresh[[k]]
+      if (is.numeric(b) || is.logical(b)) {
+        a = as.numeric(a)
+        b = as.numeric(b)
+        if (!identical(is.na(a), is.na(b)) ||
+            !identical(is.infinite(a), is.infinite(b))) {
+          problems = c(problems, paste0(name, "$", k, ": missing values differ"))
+        }
+        d[k] = rel(a, b)
+      } else if (!identical(as.character(a), as.character(b))) {
+        problems = c(problems, paste0(name, "$", k, ": values differ"))
+      }
+    }
+    big = d[d > tol]
+    if (length(big)) {
+      problems = c(problems, paste0(name, "$", names(big), ": relative ",
+                                    "difference ", signif(big, 3)))
+    }
+    list(problems = problems, d = d)
+  }
+  all_problems = character(0)
   for (id in head(converted, n_verify)) {
     idf = have[have$id == id, ]
     conv = readRDS(idf$gaitquality_file)
     fresh = do.call(gaitquality, c(list(idf$csv_file, models = models,
                                         verbose = FALSE), gq_args))
-    rel = function(a, b) {
-      ok = is.finite(a) & is.finite(b)
-      if (!any(ok)) return(0)
-      max(abs(a[ok] - b[ok]) / pmax(abs(b[ok]), 1e-8))
+    res = lapply(c("windows", "bouts", "daily", "features"), function(tab) {
+      compare(conv[[tab]], fresh[[tab]], tab)
+    })
+    names(res) = c("windows", "bouts", "daily", "features")
+    problems = unlist(lapply(res, `[[`, "problems"), use.names = FALSE)
+    if (!isTRUE(all.equal(conv$settings, fresh$settings))) {
+      problems = c(problems, "settings differ")
     }
-    num = names(fresh$features)[vapply(fresh$features, is.numeric, TRUE)]
-    d = c(
-      windows_cadence = rel(conv$windows$cadence, fresh$windows$cadence),
-      bouts_cadence = rel(conv$bouts$cadence, fresh$bouts$cadence),
-      bouts_gait_length_indirect = rel(conv$bouts$gait_length_indirect,
-                                       fresh$bouts$gait_length_indirect),
-      features = max(vapply(num, function(k) {
-        rel(as.numeric(conv$features[[k]]), as.numeric(fresh$features[[k]]))
-      }, numeric(1)))
-    )
+    # 05 adds the run time to info; gaitquality() itself does not
+    info_c = conv$info[setdiff(names(conv$info), "ElapsedMinutes")]
+    if (!isTRUE(all.equal(info_c, fresh$info))) {
+      problems = c(problems, "info differs")
+    }
     cat("verify", id, ": same bouts", nrow(conv$bouts) == nrow(fresh$bouts),
         "| max relative difference:\n")
-    print(signif(d, 3))
-    worst = num[order(-vapply(num, function(k) {
-      rel(as.numeric(conv$features[[k]]), as.numeric(fresh$features[[k]]))
-    }, numeric(1)))][1:3]
-    cat("  largest metric differences:", paste(worst, collapse = ", "), "\n")
+    print(signif(c(
+      windows_cadence = unname(res$windows$d["cadence"]),
+      bouts_cadence = unname(res$bouts$d["cadence"]),
+      bouts_gait_length_indirect = unname(res$bouts$d["gait_length_indirect"]),
+      windows = max(c(0, res$windows$d)), bouts = max(c(0, res$bouts$d)),
+      daily = max(c(0, res$daily$d)), features = max(c(0, res$features$d))
+    ), 3))
+    fd = res$features$d
+    if (length(fd)) {
+      cat("  largest metric differences:",
+          paste(names(sort(fd, decreasing = TRUE))[1:min(3, length(fd))],
+                collapse = ", "), "\n")
+    }
+    if (length(problems)) {
+      message("verify ", id, " FAILED:\n- ", paste(problems, collapse = "\n- "))
+      all_problems = c(all_problems, paste(id, problems))
+    } else {
+      cat("verify", id, ": all checks passed (tolerance", tol, ")\n")
+    }
+  }
+  if (length(all_problems)) {
+    stop(length(all_problems), " verification check(s) failed", call. = FALSE)
   }
 }
