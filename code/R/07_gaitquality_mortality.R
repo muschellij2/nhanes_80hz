@@ -287,9 +287,10 @@ print(out %>% select(metric, n, deaths, hr_per_sd, hr_lo, hr_hi, hr_p,
                      delta_c, dc_lo, dc_hi), width = Inf)
 
 # ---- beyond step count -----------------------------------------------------
-# When 08b_steps_agreement.R has run: stepcount's daily steps (RF, else
-# SSL; mean over valid days) as a measure, and the DLGI and the facets with
-# steps added to both the base and the full models. All on the participants
+# When 08b_steps_agreement.R has run: stepcount's daily steps (mean over
+# valid days) as a measure, and the DLGI and the facets with steps added to
+# both the base and the full models, for each stepcount model present: SSL
+# first (the primary model), then RF. All on the participants
 # with steps, with the DLGI alone on that sample for comparison. Written to
 # mortality_steps.csv.
 steps_file = here::here("data", "gaitquality", "steps_person.csv.gz")
